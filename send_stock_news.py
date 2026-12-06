@@ -1248,6 +1248,23 @@ def is_already_sent_today(msg_cache: pathlib.Path, today_str: str) -> bool:
         return False
 
 
+def git_commit_push(paths: list[str], message: str) -> bool:
+    """CI에서 지정한 파일만 커밋·푸시합니다. 바뀐 것이 없거나 오류면 False."""
+    cwd = str(BASE_DIR)
+    try:
+        subprocess.run(["git", "config", "user.name", "github-actions[bot]"], cwd=cwd, check=False)
+        subprocess.run(["git", "config", "user.email", "github-actions[bot]@users.noreply.github.com"], cwd=cwd, check=False)
+        subprocess.run(["git", "add", *paths], cwd=cwd, check=False)
+        if subprocess.run(["git", "diff", "--staged", "--quiet"], cwd=cwd, check=False).returncode == 0:
+            return False
+        subprocess.run(["git", "commit", "-m", message, "--", *paths], cwd=cwd, check=False)
+        subprocess.run(["git", "pull", "--rebase", "--autostash", "origin", "main"], cwd=cwd, check=False)
+        return subprocess.run(["git", "push", "origin", "main"], cwd=cwd, check=False).returncode == 0
+    except Exception as e:
+        print(f"[경고] GitHub 자동 커밋 중 오류 무시: {e}", file=sys.stderr)
+        return False
+
+
 def wait_until_kst(hour: int, minute: int, second: int = 0) -> None:
     """한국 시간(KST) 기준 목표 시각이 될 때까지 정밀 대기합니다."""
     kst = datetime.timezone(datetime.timedelta(hours=9))
@@ -1324,19 +1341,13 @@ def main() -> None:
         print("[Dry-Run 완료] --dry-run 옵션이 켜져 있어 카카오톡 전송은 생략했습니다.")
         return
 
-    if os.environ.get("GITHUB_ACTIONS") == "true" and not args.skip_generate:
-        try:
-            subprocess.run(["git", "config", "user.name", "github-actions[bot]"], cwd=str(BASE_DIR), check=False)
-            subprocess.run(["git", "config", "user.email", "github-actions[bot]@users.noreply.github.com"], cwd=str(BASE_DIR), check=False)
-            subprocess.run(["git", "add", "docs/index.html", "docs/latest_kakao_msg.txt"], cwd=str(BASE_DIR), check=False)
-            diff_res = subprocess.run(["git", "diff", "--staged", "--quiet"], cwd=str(BASE_DIR), check=False)
-            if diff_res.returncode != 0:
-                subprocess.run(["git", "commit", "-m", f"chore: update daily morning stock report ({today_str})"], cwd=str(BASE_DIR), check=False)
-                subprocess.run(["git", "push", "origin", "main"], cwd=str(BASE_DIR), check=False)
-                print("[GitHub Pages 배포] 업데이트된 리포트를 저장소에 반영했습니다. (15초 대기)")
-                time.sleep(15)
-        except Exception as e:
-            print(f"[경고] GitHub Pages 자동 커밋 중 오류 무시: {e}", file=sys.stderr)
+    commit_in_ci = os.environ.get("GITHUB_ACTIONS") == "true" and not args.skip_generate
+    if commit_in_ci:
+        # 링크가 열리도록 리포트만 먼저 올립니다. '오늘 보냄' 표시(latest_kakao_msg.txt)는
+        # 카톡이 실제로 나간 뒤에 올려야, 발송이 실패했을 때 다음 스케줄이 다시 시도합니다.
+        if git_commit_push(["docs/index.html"], f"chore: update daily morning stock report ({today_str})"):
+            print("[GitHub Pages 배포] 업데이트된 리포트를 저장소에 반영했습니다. (15초 대기)")
+            time.sleep(15)
 
     if is_scheduled_ci:
         # 정확히 08:30:00 KST 정각에 카카오톡이 발송되도록 맞춥니다.
@@ -1353,6 +1364,9 @@ def main() -> None:
     )
 
     send_kakao_memo(access_token, kakao_msg, report_url)
+    if commit_in_ci:
+        # '나에게 보내기'가 성공한 뒤에만 오늘 발송 완료로 기록합니다.
+        git_commit_push(["docs/latest_kakao_msg.txt"], f"chore: mark daily report sent ({today_str})")
     friend_cnt = send_kakao_to_friends(access_token, kakao_msg, report_url)
     if friend_cnt > 0:
         print(f"🎉 나에게 보내기 + 친구 {friend_cnt}명에게 1:1 카톡 전송이 완료되었습니다!")
