@@ -42,7 +42,7 @@ class OAuthCallbackHandler(http.server.BaseHTTPRequestHandler):
             html_body = (
                 "<html><body style='font-family:sans-serif;text-align:center;padding-top:60px;'>"
                 "<h2>✅ 카카오 인증 완료!</h2>"
-                "<p>지금 카카오톡으로 뉴스를 발송 중입니다. 이 창은 닫으셔도 됩니다.</p>"
+                "<p>이 창은 닫고 검은 창을 확인해 주세요.</p>"
                 "</body></html>"
             )
             self.wfile.write(html_body.encode("utf-8"))
@@ -111,30 +111,35 @@ def main() -> None:
     save_env_key("KAKAO_REFRESH_TOKEN", refresh_token)
     print("✅ 토큰이 D:\\FinanceData\\kakao_stock_news.env에 자동 저장되었습니다!")
 
-    # GitHub Secrets에도 자동 등록
-    try:
-        subprocess.run(
-            ["gh", "secret", "set", "KAKAO_REST_API_KEY"],
-            input=rest_api_key.encode("utf-8"),
-            cwd=str(pathlib.Path(__file__).resolve().parent),
-            capture_output=True,
-            check=False,
-        )
-        subprocess.run(
-            ["gh", "secret", "set", "KAKAO_REFRESH_TOKEN"],
-            input=refresh_token.encode("utf-8"),
-            cwd=str(pathlib.Path(__file__).resolve().parent),
-            capture_output=True,
-            check=False,
-        )
+    # GitHub Secrets에도 자동 등록 (실패하면 성공으로 표시하지 않고 이유를 보여줍니다)
+    registered = True
+    for name, value in (
+        ("KAKAO_REST_API_KEY", rest_api_key),
+        ("KAKAO_REFRESH_TOKEN", refresh_token),
+    ):
+        try:
+            result = subprocess.run(
+                ["gh", "secret", "set", name],
+                input=value.encode("utf-8"),
+                cwd=str(pathlib.Path(__file__).resolve().parent),
+                capture_output=True,
+                check=False,
+            )
+            error = result.stderr.decode("utf-8", "replace").strip() if result.returncode else ""
+        except OSError as e:
+            error = str(e)
+        if error:
+            registered = False
+            print(f"❌ GitHub에 {name} 등록 실패: {error}")
+    if registered:
         print("✅ GitHub 저장소(thehojunlee/kakao-stock-news)에도 토큰이 자동 등록되었습니다!")
-    except Exception:
-        pass
 
-    messages = send_stock_news.prepare_messages()
-    for msg_text, more_url in messages:
-        send_stock_news.send_kakao_memo(access_token, msg_text, more_url)
-    print("📱 카카오톡 발송 완료!")
+    send_stock_news.send_kakao_memo(
+        access_token,
+        "✅ 카카오 토큰이 새로 등록됐어요. 모닝 뉴스가 다시 올 거예요.",
+        send_stock_news.REPORT_WEB_URL,
+    )
+    print("📱 테스트 카톡 발송 완료!")
 
 
 if __name__ == "__main__":
